@@ -85,6 +85,22 @@ git diff</code></pre>
       <p>固定版本的 <a href="https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/src/bidkv/manifests/vllm-hust-extension-v0.3.json">BidKV 清单</a>声明扩展标识、宿主版本范围、协议、实现对象、资源声明与启用配置。<a href="https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/pyproject.toml">pyproject.toml</a> 通过 <code>vllm_hust.extension_bundles</code> 注册静态清单。自己的插件应使用独立标识和实际支持的版本范围。</p>
       <p>阅读并修改策略后，增加单元测试和宿主接口测试。注册与发现清单只说明插件可被识别，还需要在兼容的引擎中验证启用和调用。</p>
     </section>
+    <section class="tutorial-section" id="r17-stop">
+      <h2>第 5 次课练习　取消之后还在写吗？</h2>
+      <p>读《大模型背后的计算机系统》附录 C 的两段合成日志。T326 在 200 ms 取消，230 ms 停止，没有写出。T812 在 780 ms 取消，1700 ms 停止，写出时刻依次为 250、850、1450 ms。两次的最终状态都是取消。</p>
+      <p>请给日志分析器加两个断言，分别检查取消到停止的间隔、取消后写出的次数。先约定时钟已对齐，“取消后”只计严格晚于取消的写出。写出恰好在 780 ms 时，你的代码会怎么判？</p>
+      <details><summary>核对一个只用 CPU 的回归测试</summary>
+        <pre><code>def audit(cancel, stop, writes):
+    return stop - cancel, sum(t &gt; cancel for t in writes)
+
+assert audit(200, 230, []) == (30, 0)
+assert audit(780, 1700, [250, 850, 1450]) == (920, 2)
+assert audit(780, 780, [780]) == (0, 0)</code></pre>
+        <p>第三条是额外构造的边界。T812 有两次后续写出，回执却只记录了一段显示。不能把两次写出解释为用户多看到了两段，也不能把 920 ms 全算成设备空转。要查清原因，还需记录服务收到取消的时刻、最后一次调度和资源释放的时刻。</p>
+        <p>这个测试检查日志分析器。验证自己的 MOD 时，另做一次能触发策略的测试，并检查停用后是否恢复原行为。</p>
+      </details>
+      <p><a href="../inference/#r17-clock">回看 P11 的时间轴</a> · <a href="#r17-pairs">对照第 7 次课的两份评审结果</a></p>
+    </section>
     <section class="tutorial-section" id="package">
       <h2>3. 打包、部署与验收</h2>
       <h3>构建并验证 wheel</h3>
@@ -108,6 +124,22 @@ vllm-hust-ext extension status org.vllm-hust.bidkv</code></pre>
       <h3>课堂练习</h3>
       <p><a href="paired-requests.csv" download>下载配对请求数据（CSV）</a>。这是第 13–14 节的虚构教学数据。两组各 200 个请求，测量窗为 10 秒。按成功请求用 nearest-rank 计算 TTFT P99。统计同时满足 TTFT ≤ 500 ms 和 TPOT ≤ 60 ms 的成功请求数，除以 10 秒得到 Goodput。单独报告失败率。</p>
       <p><a href="https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/README.md">BidKV 安装与验证说明</a> · <a href="https://vllm-hust.sage.org.ai/">MOD 目录</a> · <a href="https://github.com/vLLM-HUST/extension-manager">Extension Manager</a> · <a href="https://github.com/vLLM-HUST/vllm-hust-dev-hub">开发环境</a></p>
+    </section>
+    <section class="tutorial-section" id="r17-pairs">
+      <h2>第 7 次课练习　新增合格的请求从哪里来？</h2>
+      <p>把第 14 节的评测表和书中 R17 放在一起。两组数据都是模拟的，评审口径各不相同。先独立计算，再交换结果。<a href="../../labs/r17/paired-lab.zip" download>下载两组课堂数据、Python 脚本和空白评审单</a>，解压后运行 <code>python paired.py</code>。离线练习无需 GPU。</p>
+      <h3>先查一条看起来变好的记录</h3>
+      <p>r197 从超时变成成功，首个内容 Token 用了 690 ms，TPOT 为 53 ms。按上面的 500 / 60 ms 标准，这条请求给 Goodput 贡献了多少？再查 r151，把每个请求放入“两边都合格、仅关闭时合格、仅启用时合格、两边都未合格”中的一格。</p>
+      <details><summary>核对 10 秒内的 200 对请求</summary>
+        <p>r197 成功但超出 500 ms，贡献为零，策略调用次数也为零。r151 的 TTFT 从 679 降到 351 ms，TPOT 都是 51 ms，它为启用组贡献 0.1 个合格请求每秒。两条记录不足以归因，先看全表。</p>
+        <p>四格依次为 150、0、18、32。关闭、启用各有 196、198 条成功，失败率为 2% 和 1%。在成功样本中按从小到大排序，分别取第 195 和 197 个 TTFT，P99 为 780 和 690 ms。Goodput 从 150 / 10 = 15 升到 168 / 10 = 16.8 个合格请求每秒。</p>
+      </details>
+      <h3>换成 12 道题，哪一步不能照搬？</h3>
+      <p>先做<a href="../../labs/r17/">书中 R17 的上线评审</a>。这里按题号配对，保留取消、重试和缺失事件，按首段显示、最大停顿、完成状态、答案与引用判定。把“新增、失去、待定”三类写在纸上，再核对。</p>
+      <details><summary>核对逐题变化和放行条件</summary>
+        <p>新增 P03、P06、P11。失去 P02、P04、P05、P07、P08、P12。P10 旧版合格，新版待定。按最乐观的情况，9 + 3 − 6 = 6。若 P10 也失去，则只剩 5。没有给出全组共同的测量窗，不能拿前一张表的 10 秒做除数。</p>
+        <p>选 P12 做一次反证。两题 P04、P12 都收到 D3，但 P12 引用 D1。即使把等待都缩到 700 ms，也只能挽回 P04。真实复测要固定宿主、模型、输入和到达轨迹，分别关闭、启用策略，保存触发证据和回退结果，逐题重查答案与引用。若时间改善而引用仍错，就撤回“只改调度足够”的判断。</p>
+      </details>
     </section>
   </main>
   <footer><p>《大模型推理系统与实践》 · 华中科技大学计算机学院</p><p><a href="../../#practice">返回 MOD 教程入口</a></p></footer>
