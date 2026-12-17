@@ -17,6 +17,8 @@ for (const file of ["index.html", "styles.css"]) {
 
 await cp(path.join(sourceDir, "tutorials"), path.join(outputDir, "tutorials"), { recursive: true });
 
+await cp(path.join(sourceDir, "labs"), path.join(outputDir, "labs"), { recursive: true });
+
 const downloadGroups = [
   { id: "mod-project", title: "个人项目实验单", source: "build/experiments/mod-project", extensions: [".pdf"] },
   { id: "overview", title: "两小时课程介绍", source: "build/slides/2027/course-overview", extensions: [".pptx"] },
@@ -136,7 +138,7 @@ const downloadsPage = `<!doctype html>
   <a class="skip-link" href="#main">跳到课程材料</a>
   <header class="site-header"><a class="brand" href="../"><span class="brand-mark" aria-hidden="true">IS</span><span><strong>LLM Inference</strong><small>Systems &amp; Practice</small></span></a><a class="header-link" href="../">返回课程主页</a></header>
   <main class="downloads-main" id="main">
-    <div class="downloads-intro"><h1>课程材料下载</h1></div>
+    <div class="downloads-intro"><h1>课程材料下载</h1><a href="../labs/r17/">第 1、7 次课 · 上线评审互动实验</a></div>
     ${downloadSections}
   </main>
   <footer><p>《大模型推理系统与实践》 · 华中科技大学计算机学院 · 张书豪</p></footer>
