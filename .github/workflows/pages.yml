@@ -53,3 +53,102 @@ jobs:
     steps:
       - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
         id: deployment
+
+  cloudflare:
+    name: Publish and verify courses.sage.org.ai
+    if: github.ref == 'refs/heads/main' && github.repository == 'vLLM-HUST/intro-to-llm-inference-engines'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      PROJECT: llm-inference-course-public
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Reuse this run's published Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n github-pages -D artifact
+          mkdir site
+          tar xf artifact/artifact.tar -C site
+          test -s site/labs/r17/paired-lab.zip
+          test -s site/downloads/index.html
+          test "$(find site/downloads/previews -name '*.pdf' | wc -l)" -ge 10
+          test ! -e site/_worker.js
+          test ! -e site/_routes.json
+          test ! -e site/functions
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          for page in Path('site').rglob('*.html'):
+              html = page.read_text()
+              html = html.replace('rel="canonical" href="https://vllm-hust.github.io/intro-to-llm-inference-engines/',
+                                  'rel="canonical" href="https://courses.sage.org.ai/')
+              page.write_text(html)
+          with ZipFile('site/labs/r17/paired-lab.zip') as z:
+              assert z.testzip() is None
+              assert {'paired.py', 'r17.csv', 'paired-requests.csv'} <= set(z.namelist())
+          PY
+          npm install --prefix "$RUNNER_TEMP/pages-cli" --ignore-scripts --no-audit --no-fund --no-save wrangler@4.175.0
+      - name: Prepare public content checks
+        run: |
+          cat > verify.py <<'PY'
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import URLError
+          import time, sys, re
+          def strip_beacon(body):
+              return re.sub(rb'<script[^>]+static\.cloudflareinsights\.com/[^>]*></script>\r?\n?', b'', body).strip()
+          root = sys.argv[1].rstrip('/')
+          files = ['index.html', 'labs/r17/index.html', 'labs/r17/paired-lab.zip',
+                   'tutorials/inference/index.html', 'tutorials/mod/index.html',
+                   'downloads/index.html', 'tutorials/assessment/index.html']
+          for name in files:
+              local = (Path('site') / name).read_bytes()
+              url = root + '/' + name.removesuffix('index.html')
+              for attempt in range(10):
+                  try:
+                      with urlopen(Request(url, headers={'User-Agent': 'Mozilla/5.0 CourseRelease'}), timeout=15) as res:
+                          remote = res.read()
+                      if name.endswith('.html'):
+                          if strip_beacon(remote) == strip_beacon(local):
+                              break
+                      elif remote == local:
+                          break
+                  except URLError:
+                      pass
+                  time.sleep(4)
+              else:
+                  sys.exit('Published content differs at ' + url)
+              print('Verified', url)
+          PY
+      - name: Deploy a preview without changing the public domain
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COURSE_CF_PAGES_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.COURSE_CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/pages-cli/node_modules/.bin/wrangler" pages deploy site --project-name "$PROJECT" --branch "release-check" --commit-hash "$GITHUB_SHA" --commit-message "Course release check" | tee preview.log
+          grep -Eo 'https://[a-z0-9]+\.llm-inference-course-public\.pages\.dev' preview.log | head -1 > preview.url
+          test -s preview.url
+      - name: Verify the preview and guard against stale reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 verify.py "$(cat preview.url)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Deploy the verified files to the existing production project
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COURSE_CF_PAGES_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.COURSE_CF_ACCOUNT_ID }}
+        run: |
+          "$RUNNER_TEMP/pages-cli/node_modules/.bin/wrangler" pages deploy site --project-name "$PROJECT" --branch main --commit-hash "$GITHUB_SHA" --commit-message "Course publication"
+      - name: Check the public domain, including the actual lab ZIP
+        run: python3 verify.py https://courses.sage.org.ai
